@@ -143,16 +143,17 @@
   }
 
   // ── 모션 감지: 앞으로 미는 동작 ──
-  // 폰을 세로로 잡고 앞으로 밀면 화면 수직 방향(z)과 위쪽(y)에 가속이 잡힘.
-  // 가속 크기가 임계값을 넘으면 짧은 시간 동안 최대치를 기록한 뒤 발사.
-  const SWING_START = 5;
-  const CAPTURE_MS = 240;
-  const COOLDOWN_MS = 600;
-  const HEAVY = 0.62;        // 무거운 퍽: 가속의 일부만 속도로
+  // 순간 최대치가 아니라 가속을 시간으로 누적 = 실제 손이 얻은 속도.
+  // 길게 쭉 미는 동작이 제대로 평가되고, 폰을 홱 꺾는 동작(회전)은 자이로로 걸러서 약하게 반영.
+  const SWING_START = 4;
+  const CAPTURE_MS = 350;
+  const COOLDOWN_MS = 700;
+  const SPEED_K = 9;         // 손 속도(m/s) → 퍽 속도(px/frame) 변환
+  const MIN_PUSH = 0.6;      // 이만큼도 못 밀면 무시 (m/s)
   const MAX_SPEED = 30;
 
   let capturing=false, captureEnd=0, cooldownUntil=0;
-  let peak={x:0,y:0,z:0,mag:0};
+  let capFwd=0, capSide=0, capMax=0;
   let liveMag=0;
 
   function onMotion(e){
@@ -166,39 +167,46 @@
     const now=performance.now();
     if(now<cooldownUntil) return;
 
+    const dt=Math.min(0.05, (e.interval||16.7)/1000);
+    // 회전 위주 동작(폰 꺾기)은 기여도를 깎음
+    const rr=e.rotationRate;
+    const rot=rr ? (Math.abs(rr.alpha||0)+Math.abs(rr.beta||0)+Math.abs(rr.gamma||0)) : 0;
+    const w = rot>350 ? 0.15 : (rot>180 ? 0.5 : 1);
+
     if(!capturing){
       if(mag>SWING_START){
         capturing=true;
         captureEnd=now+CAPTURE_MS;
-        peak={x:ax,y:ay,z:az,mag:mag};
+        capFwd=0; capSide=0; capMax=mag;
       }
-    }else{
-      if(mag>peak.mag) peak={x:ax,y:ay,z:az,mag:mag};
+    }
+    if(capturing){
+      if(mag>capMax) capMax=mag;
+      // 앞으로 밀기(-z)와 위로 띄우기(+y)를 전진 속도로 누적
+      capFwd += (Math.max(0,-az) + Math.max(0,ay)*0.5) * dt * w;
+      capSide += ax * dt * w;
       if(now>=captureEnd){
         capturing=false;
         cooldownUntil=now+COOLDOWN_MS;
-        launch(peak);
+        launch();
       }
     }
   }
 
-  function launch(p){
+  function launch(){
     if(!puck || puck.thrown) return;
+    if(capFwd < MIN_PUSH) return;   // 진짜 미는 동작만 인정
     throwsCount++;
-    // 미는 힘: 앞(z)과 위(y) 성분을 합쳐 전진력으로
-    const forward=Math.abs(p.z)*0.8 + Math.abs(p.y)*0.6;
-    // 좌우: x 성분
-    let vx=p.x*HEAVY*0.7;
-    let vy=-forward*HEAVY;
+    let vy=-capFwd*SPEED_K;
+    let vx=capSide*SPEED_K*0.6;
     const sp=Math.hypot(vx,vy);
     if(sp>MAX_SPEED){ vx=vx/sp*MAX_SPEED; vy=vy/sp*MAX_SPEED; }
-    if(sp<2){ return; }   // 너무 약하면 무시
 
     puck.vx=vx; puck.vy=vy;
     puck.thrown=true;
     mode='sliding';
-    logEl.textContent='밀기 #'+throwsCount+'  세기 '+p.mag.toFixed(1)+'  속도 '+Math.hypot(vx,vy).toFixed(1);
-    sound(240+Math.min(p.mag,30)*10, 0.18, 0.2);
+    logEl.textContent='밀기 #'+throwsCount+'  손속도 '+capFwd.toFixed(2)+'m/s  퍽 '+Math.hypot(vx,vy).toFixed(1);
+    sound(240+Math.min(capMax,30)*10, 0.18, 0.2);
   }
 
   // ── 물리 (터치 컬링과 동일) ──
