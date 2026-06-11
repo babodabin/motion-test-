@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Motion Test</title>
+<link href="https://fonts.googleapis.com/css2?family=Special+Elite&display=swap" rel="stylesheet">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; overflow:hidden; background:#000; }
+  body {
+    font-family:'Special Elite', monospace;
+    color:#9a9f9f;
+    touch-action:none; user-select:none; -webkit-user-select:none;
+  }
+  #wrap {
+    position:fixed; inset:0; display:flex; flex-direction:column;
+    padding-top:max(env(safe-area-inset-top, 0px), 52px);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  #field { flex:1; position:relative; margin:8px; border:2px solid rgba(255,255,255,0.7); border-radius:6px; overflow:hidden; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+
+  /* 계기판 */
+  #dash {
+    height:150px; padding:10px 14px; font-size:14px; letter-spacing:0.08em;
+    display:flex; flex-direction:column; gap:7px;
+  }
+  .meter-row { display:flex; align-items:center; gap:10px; }
+  .meter-label { width:74px; color:#6f7474; }
+  .meter-bar { flex:1; height:14px; background:#111; border-radius:7px; overflow:hidden; position:relative; }
+  .meter-fill { height:100%; width:0%; border-radius:7px; transition:width .05s linear; }
+  #fill-power { background:linear-gradient(90deg,#2ee6e6,#46ff7d,#ffd23b,#ff4040); }
+  #fill-x { background:#2ee6e6; }
+  #fill-y { background:#c84bff; }
+  .meter-val { width:54px; text-align:right; color:#e8eaea; }
+  #log { color:#46ff7d; font-size:15px; min-height:20px; }
+
+  /* 시작 오버레이 */
+  #overlay {
+    position:fixed; inset:0; z-index:10;
+    display:flex; flex-direction:column; justify-content:center; align-items:center; gap:18px;
+    background:rgba(0,0,0,0.92); text-align:center; padding:24px;
+  }
+  #overlay.hidden { display:none; }
+  #overlay h1 { font-weight:400; color:#e8eaea; font-size:clamp(26px,7.5vw,42px); letter-spacing:0.08em; }
+  #overlay p {
+    font-family:-apple-system,'Apple SD Gothic Neo',sans-serif;
+    font-size:14px; color:#8a8f8f; line-height:1.8; max-width:300px;
+  }
+  #overlay button {
+    font-family:'Special Elite', monospace;
+    font-size:20px; letter-spacing:0.15em;
+    color:#000; background:#e8eaea; border:none; border-radius:4px;
+    padding:14px 40px; cursor:pointer;
+  }
+  #perm-error { color:#ff4040; font-size:13px; display:none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="field"><canvas id="game"></canvas></div>
+  <div id="dash">
+    <div class="meter-row"><div class="meter-label">POWER</div><div class="meter-bar"><div class="meter-fill" id="fill-power"></div></div><div class="meter-val" id="val-power">0.0</div></div>
+    <div class="meter-row"><div class="meter-label">LEFT/RIGHT</div><div class="meter-bar"><div class="meter-fill" id="fill-x"></div></div><div class="meter-val" id="val-x">0.0</div></div>
+    <div class="meter-row"><div class="meter-label">UP/DOWN</div><div class="meter-bar"><div class="meter-fill" id="fill-y"></div></div><div class="meter-val" id="val-y">0.0</div></div>
+    <div id="log">폰을 휘둘러 보세요</div>
+  </div>
+</div>
+
+<div id="overlay">
+  <h1>MOTION TEST</h1>
+  <p>
+    폰을 휘두르면 공이 그 방향과 세기대로 날아가는 센서 실험입니다.<br><br>
+    버튼을 누르면 아이폰이 "동작 및 방향 접근" 허용을 물어봅니다. <b>허용</b>을 눌러주세요.<br><br>
+    폰을 떨어뜨리지 않게 꽉 잡고 휘두르세요! 😄
+  </p>
+  <button id="start-btn">센서 시작</button>
+  <div id="perm-error">센서 권한이 거부되었습니다. 설정 &gt; Safari &gt; 동작 및 방향 접근을 켜거나, 페이지를 새로고침 후 다시 시도해 주세요.</div>
+</div>
+
+<script>
+(function(){
+  const canvas=document.getElementById('game');
+  const ctx=canvas.getContext('2d');
+  const field=document.getElementById('field');
+  const overlay=document.getElementById('overlay');
+  const startBtn=document.getElementById('start-btn');
+  const permError=document.getElementById('perm-error');
+  const fillPower=document.getElementById('fill-power');
+  const fillX=document.getElementById('fill-x');
+  const fillY=document.getElementById('fill-y');
+  const valPower=document.getElementById('val-power');
+  const valX=document.getElementById('val-x');
+  const valY=document.getElementById('val-y');
+  const log=document.getElementById('log');
+
+  let W=0,H=0,DPR=1;
+  function resize(){
+    DPR=Math.min(window.devicePixelRatio||1,2);
+    const r=field.getBoundingClientRect();
+    W=r.width; H=r.height;
+    canvas.width=W*DPR; canvas.height=H*DPR;
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+  }
+  window.addEventListener('resize',resize);
+  resize();
+
+  // ── 공 하나 ──
+  const ball={x:0,y:0,vx:0,vy:0,r:26,color:'#2ee6e6'};
+  function resetBall(){ ball.x=W/2; ball.y=H/2; ball.vx=0; ball.vy=0; }
+  resetBall();
+
+  let trail=[];
+
+  // ── 사운드 ──
+  let audioCtx=null;
+  function sound(freq,dur,vol){
+    try{
+      if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+      const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+      o.type='sine';
+      o.frequency.setValueAtTime(freq,audioCtx.currentTime);
+      o.frequency.exponentialRampToValueAtTime(Math.max(60,freq*0.5),audioCtx.currentTime+dur);
+      g.gain.setValueAtTime(vol,audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+dur);
+      o.connect(g);g.connect(audioCtx.destination);
+      o.start();o.stop(audioCtx.currentTime+dur+0.02);
+    }catch(e){}
+  }
+
+  // ── 스윙 감지 ──
+  // 원리: 중력 제외 가속도의 크기가 임계값을 넘으면 "스윙 시작"으로 보고
+  //       짧은 시간 동안 최대 가속 벡터를 기록한 뒤 그 방향/세기로 공 발사
+  const SWING_START = 6;     // 스윙으로 인정하는 최소 가속 (m/s²)
+  const CAPTURE_MS = 220;    // 최대치를 기록하는 시간 창
+  const COOLDOWN_MS = 450;   // 스윙 간 최소 간격
+  const POWER_SCALE = 1.45;  // 가속 → 공 속도 변환 배율
+  const MAX_SPEED = 46;
+
+  let capturing=false, captureEnd=0, cooldownUntil=0;
+  let peak={x:0,y:0,z:0,mag:0};
+  let swingCount=0;
+
+  function onMotion(e){
+    const a=e.acceleration;          // 중력 제외 가속도
+    if(!a || a.x===null) return;
+    const ax=a.x, ay=a.y, az=a.z;
+    const mag=Math.sqrt(ax*ax+ay*ay+az*az);
+
+    // 계기판 실시간 표시
+    fillPower.style.width=Math.min(100, mag/30*100)+'%';
+    valPower.textContent=mag.toFixed(1);
+    fillX.style.width=Math.min(100, Math.abs(ax)/20*100)+'%';
+    valX.textContent=ax.toFixed(1);
+    fillY.style.width=Math.min(100, Math.abs(ay)/20*100)+'%';
+    valY.textContent=ay.toFixed(1);
+
+    const now=performance.now();
+    if(now<cooldownUntil) return;
+
+    if(!capturing){
+      if(mag>SWING_START){
+        capturing=true;
+        captureEnd=now+CAPTURE_MS;
+        peak={x:ax,y:ay,z:az,mag:mag};
+      }
+    }else{
+      if(mag>peak.mag) peak={x:ax,y:ay,z:az,mag:mag};
+      if(now>=captureEnd){
+        capturing=false;
+        cooldownUntil=now+COOLDOWN_MS;
+        launch(peak);
+      }
+    }
+  }
+
+  function launch(p){
+    swingCount++;
+    // 폰 좌표 → 화면 좌표 매핑 (세로로 들었을 때)
+    // x: 폰 오른쪽으로 휘두름 = 공 오른쪽 / y: 폰 위쪽(머리 방향) = 공 위쪽
+    let vx = p.x * POWER_SCALE;
+    let vy = -p.y * POWER_SCALE;
+    // 화면에 수직인 z(앞으로 던지는 동작)는 위쪽 힘에 합산
+    vy -= Math.abs(p.z) * POWER_SCALE * 0.5;
+
+    const sp=Math.hypot(vx,vy);
+    if(sp>MAX_SPEED){ vx=vx/sp*MAX_SPEED; vy=vy/sp*MAX_SPEED; }
+
+    ball.vx=vx; ball.vy=vy;
+    log.textContent='스윙 #'+swingCount+'  세기 '+p.mag.toFixed(1)+'  (←→ '+p.x.toFixed(1)+' / ↑↓ '+p.y.toFixed(1)+' / 앞뒤 '+p.z.toFixed(1)+')';
+    sound(200+Math.min(p.mag,30)*14, 0.18, 0.2);
+  }
+
+  // ── 물리 ──
+  function step(){
+    ball.x+=ball.vx; ball.y+=ball.vy;
+    // 감속 (Just Pop It과 같은 곡선)
+    const sp=Math.hypot(ball.vx,ball.vy);
+    if(sp>0){
+      const ns=Math.max(0, sp*0.985-0.03);
+      if(ns<0.05){ ball.vx=0; ball.vy=0; }
+      else { ball.vx=ball.vx/sp*ns; ball.vy=ball.vy/sp*ns; }
+    }
+    // 벽 반사
+    if(ball.x<ball.r){ ball.x=ball.r; ball.vx=Math.abs(ball.vx)*0.85; sound(300,0.05,0.06); }
+    if(ball.x>W-ball.r){ ball.x=W-ball.r; ball.vx=-Math.abs(ball.vx)*0.85; sound(300,0.05,0.06); }
+    if(ball.y<ball.r){ ball.y=ball.r; ball.vy=Math.abs(ball.vy)*0.85; sound(300,0.05,0.06); }
+    if(ball.y>H-ball.r){ ball.y=H-ball.r; ball.vy=-Math.abs(ball.vy)*0.85; sound(300,0.05,0.06); }
+
+    // 잔상
+    if(Math.hypot(ball.vx,ball.vy)>0.5){
+      trail.push({x:ball.x,y:ball.y,life:1});
+      if(trail.length>40) trail.shift();
+    }
+  }
+
+  function draw(){
+    ctx.fillStyle='#050505';
+    ctx.fillRect(0,0,W,H);
+    // 모눈
+    ctx.strokeStyle='rgba(255,255,255,0.06)';
+    ctx.lineWidth=1;
+    ctx.beginPath();
+    for(let x=0;x<=W;x+=18){ctx.moveTo(x,0);ctx.lineTo(x,H);}
+    for(let y=0;y<=H;y+=18){ctx.moveTo(0,y);ctx.lineTo(W,y);}
+    ctx.stroke();
+
+    // 잔상
+    for(let i=trail.length-1;i>=0;i--){
+      const t=trail[i];
+      t.life-=0.03;
+      if(t.life<=0){trail.splice(i,1);continue;}
+      ctx.globalAlpha=t.life*0.25;
+      ctx.beginPath();
+      ctx.arc(t.x,t.y,ball.r*t.life,0,Math.PI*2);
+      ctx.strokeStyle=ball.color;
+      ctx.lineWidth=2;
+      ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+
+    // 공
+    ctx.save();
+    ctx.shadowColor=ball.color;
+    ctx.shadowBlur=14;
+    ctx.beginPath();
+    ctx.arc(ball.x,ball.y,ball.r,0,Math.PI*2);
+    ctx.fillStyle='rgba(0,0,0,0.85)';
+    ctx.fill();
+    ctx.lineWidth=3;
+    ctx.strokeStyle=ball.color;
+    ctx.stroke();
+    ctx.restore();
+
+    requestAnimationFrame(()=>{step();draw();});
+  }
+  draw();
+
+  // 더블탭으로 공 가운데 리셋
+  let lastTap=0;
+  field.addEventListener('pointerdown',()=>{
+    const now=performance.now();
+    if(now-lastTap<320){ resetBall(); log.textContent='공 리셋'; }
+    lastTap=now;
+  });
+
+  // ── 센서 권한 (iOS는 버튼 클릭으로만 요청 가능) ──
+  startBtn.addEventListener('click', async ()=>{
+    try{
+      if(typeof DeviceMotionEvent!=='undefined' && typeof DeviceMotionEvent.requestPermission==='function'){
+        const res=await DeviceMotionEvent.requestPermission();
+        if(res!=='granted'){ permError.style.display='block'; return; }
+      }
+      window.addEventListener('devicemotion', onMotion);
+      overlay.classList.add('hidden');
+      resize(); resetBall();
+    }catch(err){
+      permError.style.display='block';
+    }
+  });
+})();
+</script>
+</body>
+</html>
